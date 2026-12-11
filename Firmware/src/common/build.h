@@ -6,6 +6,12 @@
 #define HWSTRING "     V2 Analog GS Rev1"
 #define HWBYTE 'G'
 #define HWREV '1'
+#elif defined(ANALOG_BRIEL)
+// Pin-compatible with the V2 Analog LC, so report 'L' to keep the
+// V2 configuration utilities happy.
+#define HWSTRING "    Briel Apple II VGA"
+#define HWBYTE 'L'
+#define HWREV 'B'
 #elif defined(ANALOG_WIFI)
 #define HWSTRING "   V2 Analog WiFi Rev1"
 #define HWBYTE 'W'

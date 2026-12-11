@@ -19,6 +19,10 @@
 #include <pico/cyw43_arch.h>
 #endif
 
+#ifdef FUNCTION_HDD
+#include "hdd/hdd.h"
+#endif
+
 static void __noinline __time_critical_func(core1_loop)() {
     uint32_t value;
     uint32_t address;
@@ -184,8 +188,15 @@ int main() {
 
     multicore_launch_core1(core1_loop);
 
+#ifdef ANALOG_BRIEL
+    // There is no V2 preload image in flash on this board: present empty
+    // slot ROM space ($FF, like a floating bus) instead of stale flash data.
+    // Only visible to the Apple when the /IOSEL bodge is fitted.
+    memset((void*)apple_memory+0xC100, 0xFF, 0x0F00);
+#else
     // Load 6502 code from flash into the memory buffer
     memcpy32((void*)apple_memory+0xC000, (void *)FLASH_6502_BASE, FLASH_6502_SIZE);
+#endif
 
     // Initialize the config window in each rom slot
     memcpy((uint8_t*)apple_memory+0xC1F0, "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFFV2AxCx00", 16);
@@ -213,6 +224,11 @@ int main() {
     apple_memory[0xC5FD] = '5';
     apple_memory[0xC6FD] = '6';
     apple_memory[0xC7FD] = '7';
+
+#ifdef FUNCTION_HDD
+    // ProDOS block device boot/driver ROM in every $Cn00 page
+    hdd_rom_install();
+#endif
 
     // Finish copying remaining data and code to RAM from flash
     dmacpy32(__ram_delayed_copy_start__, __ram_delayed_copy_end__, __ram_delayed_copy_source__);

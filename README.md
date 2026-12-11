@@ -16,6 +16,16 @@ Lo-res mode with no color fringing between the chunky pixels<br>
 Hi-res mode with simulated NTSC artifact color<br>
 Mixed lo-res and hi-res modes with monochrome text and no color fringing<br>
 Double hi-res and 80 column mode on the //e only<br>
+<br>
+
+## New: Z80 CP/M card + ProDOS hard disk firmware<br>
+If you'd rather use the card as something other than a VGA card, `Firmware/briel-z80-hdd.uf2` turns it into a **PCPI Applicard-compatible Z80 CP/M card** (works on a stock card) and a **bootable ProDOS hard disk on a microSD card** (needs two small mods).<br>
+* User guide: [docs/z80-hdd-firmware.md](docs/z80-hdd-firmware.md)<br>
+* Hardware mods (/IOSEL bodge + microSD wiring): [docs/hardware-mods.md](docs/hardware-mods.md)<br>
+* Source and build: [Firmware/src](Firmware/src), based on the MIT-licensed [V2 Retro Computing Analog firmware](https://github.com/V2RetroComputing/analog-firmware)<br>
+
+**Never plug USB into the Pico while the card is in a powered Apple II.** On this board that back-feeds the 3.3 V rail. Flash with the card removed.<br>
+
 ![screen demo](https://github.com/Retrotink/Apple-II-VGA/assets/121696513/a0ca7209-4e73-4d6d-adb1-44c97370cf58)
 <br>
 

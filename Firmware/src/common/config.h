@@ -26,6 +26,21 @@
 
 #define CONFIG_ABUS_PIO pio1
 
+#ifdef FUNCTION_HDD
+// microSD card on SPI1, using pins that are only used for VGA output.
+// On the Briel board these reach the DB15 through series resistors:
+//   GP28 HSYNC (47R)  -> DB15 pin 13  : SD DO   (MISO)
+//   GP27 VSYNC (47R)  -> DB15 pin 14  : SD DI   (MOSI)
+//   GP14 Blue  (2K)   -> DB15 pin 3   : SD CLK
+//   GP17 Green (2K)   -> DB15 pin 2   : SD CS
+// The other RGB pins (GP15,16,18-22) are kept as inputs without pulls.
+#define CONFIG_SD_SPI        spi1
+#define CONFIG_PIN_SD_MISO   28
+#define CONFIG_PIN_SD_MOSI   27
+#define CONFIG_PIN_SD_SCK    14
+#define CONFIG_PIN_SD_CS     17
+#endif
+
 #ifdef FUNCTION_VGA
 #ifdef ANALOG_GS
 #define CONFIG_PIN_HSYNC 13

@@ -4,6 +4,9 @@
 #include "z80/businterface.h"
 #include "z80/z80buf.h"
 #include "z80/z80rom.h"
+#ifdef FUNCTION_HDD
+#include "hdd/hdd.h"
+#endif
 
 #include "bsp/board.h"
 #include "tusb.h"
@@ -361,11 +364,17 @@ void DELAYED_COPY_CODE(z80main)() {
 
     board_init();
     tusb_init();
+#ifdef FUNCTION_HDD
+    hdd_init();
+#endif
     
     for(;;) {
         if(!z80_cycle) {
             tud_task();
         }
+#ifdef FUNCTION_HDD
+        hdd_task();
+#endif
         if(config_cmdbuf[7] == 0) {
             config_handler();
         } else

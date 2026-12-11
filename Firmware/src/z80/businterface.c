@@ -5,6 +5,9 @@
 #include "common/abus.h"
 #include "z80/businterface.h"
 #include "z80/z80buf.h"
+#ifdef FUNCTION_HDD
+#include "hdd/hdd.h"
+#endif
 
 volatile uint8_t *pcpi_reg = apple_memory + 0xC0C0;
 
@@ -98,7 +101,13 @@ void __time_critical_func(z80_businterface)(uint32_t address, uint32_t value) {
     volatile uint8_t *new_pcpi_reg;
 
     // Reset the Z80 when the Apple II resets
-    if(reset_state == 3) z80_res = 1;
+    if(reset_state == 3) {
+        z80_res = 1;
+#ifdef FUNCTION_HDD
+        // The V2 config window can overwrite the ProDOS ID bytes
+        hdd_apple_reset();
+#endif
+    }
 
     // Shadow parts of the Apple's memory by observing the bus write cycles
     if(CARD_SELECT) {
@@ -110,6 +119,12 @@ void __time_critical_func(z80_businterface)(uint32_t address, uint32_t value) {
                 pcpi_reg = new_pcpi_reg;
             }
 
+#ifdef FUNCTION_HDD
+            // $C0nC-$C0nF: ProDOS hard disk (replaces the second 6551)
+            if((address & 0xC) == 0xC) {
+                hdd_businterface(address, value);
+            } else
+#endif
             if((value & (1u << CONFIG_PIN_APPLEBUS_RW-CONFIG_PIN_APPLEBUS_DATA_BASE)) == 0) {
                 pcpi_write(address, value);
             } else {

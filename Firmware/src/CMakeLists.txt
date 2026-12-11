@@ -8,12 +8,19 @@ elseif(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-lc")
     set(PICO_BOARD pico)
     set(BINARY_TAGS "${BINARY_TAGS}-lc")
     message(STATUS "Building for V2 Analog LC")
+elseif(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-briel")
+    # Briel Computers / Retrotink "Apple II VGA" through-hole board.
+    # Same Pico pinout as the V2 Analog LC, but GP8 is the raw /DEVSEL
+    # (plus /IOSEL if the optional diode bodge is fitted, see docs/).
+    set(PICO_BOARD pico)
+    set(BINARY_TAGS "${BINARY_TAGS}-briel")
+    message(STATUS "Building for Briel Apple II VGA board")
 elseif(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-wifi")
     set(PICO_BOARD pico_w)
     set(BINARY_TAGS "${BINARY_TAGS}-wifi")
     message(STATUS "Building for V2 Analog with WiFi")
 else()
-    message(FATAL_ERROR "You must specify -lc or -wifi board type.")
+    message(FATAL_ERROR "You must specify -lc, -wifi, -gs or -briel board type.")
 endif()
 
 if(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-4ns")
@@ -54,6 +61,15 @@ endif()
 
 if(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-wifi")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DANALOG_WIFI=1")
+endif()
+
+# The Briel Z80 build also includes the ProDOS hard disk (microSD) function
+if(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-briel")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DANALOG_BRIEL=1")
+    if(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-z80")
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DFUNCTION_HDD=1")
+        set(BRIEL_HDD 1)
+    endif()
 endif()
 
 if(${CMAKE_CURRENT_BINARY_DIR} MATCHES "-4ns")
@@ -120,6 +136,18 @@ target_sources(v2-analog${BINARY_TAGS} PUBLIC
     z80/z80main.c
     z80/usb_descriptors.c
 )
+endif()
+
+if(BRIEL_HDD)
+target_sources(v2-analog${BINARY_TAGS} PUBLIC
+    hdd/hdd.c
+    hdd/sdspi.c
+    hdd/diskio.c
+    hdd/fatfs/ff.c
+    hdd/fatfs/ffunicode.c
+)
+target_include_directories(v2-analog${BINARY_TAGS} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hdd/fatfs)
+target_link_libraries(v2-analog${BINARY_TAGS} PUBLIC hardware_spi)
 endif()
 
 target_include_directories(v2-analog${BINARY_TAGS} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

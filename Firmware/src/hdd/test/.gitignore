@@ -1,0 +1,3 @@
+libhddhost.so
+__pycache__/
+!Makefile
