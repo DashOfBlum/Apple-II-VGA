@@ -20,10 +20,12 @@ long file names, fast seek, exFAT and no RTC.
   pinout matches the V2 Analog LC).
 * `common/abus.h`: on Briel, `CARD_IOSEL` includes slot 7.
 * `common/main.c`: on Briel, slot ROM space starts as `$FF` (no V2 preload
-  image in flash). The HDD ROM is installed when `FUNCTION_HDD` is set.
+  image in flash). The HDD ROM is installed when `FUNCTION_HDD` is set, and
+  the V2 config window at `$CnEC-$CnFF` is compiled out so the SmartPort ROM
+  can use the whole page.
 * `common/config.h`: SD card SPI pin definitions.
 * `z80/businterface.c`: `$C0nC-$C0nF` (formerly the second 6551) are routed
-  to the hard disk. An Apple reset restores the ProDOS ID bytes.
+  to the hard disk. An Apple reset leaves the disk manager.
 * `z80/z80main.c`: calls `hdd_init()` / `hdd_task()`.
 * New: `hdd/` (SD card driver, FatFs glue, block device, 6502 slot ROM and
   disk manager in `hdd/rom/`, host test harness in `hdd/test/`) and

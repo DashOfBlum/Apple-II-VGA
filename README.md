@@ -8,8 +8,8 @@ adds new firmware that turns the same card into:
 1. **A Z80 CP/M card.** It emulates the PCPI **Applicard**, so you can boot
    Applicard CP/M disks and run CP/M software on the //e. This works on a
    **stock card**, with no modifications.
-2. **A bootable ProDOS hard disk.** Two 32 MB volumes are stored as ordinary image files
-   on a microSD card. The //e boots from it at power-on, and a built-in disk manager
+2. **A bootable SmartPort / ProDOS hard disk.** Up to eight 32 MB volumes are stored as
+   ordinary image files on a microSD card. The //e boots from it at power-on, and a built-in disk manager
    lets you swap images from the Apple. This needs **two small hardware mods**,
    described below.
 
@@ -116,7 +116,7 @@ for either signal, and the diodes also keep the Apple's 5 V away from the Pico p
 Enter the monitor (`CALL -151`) and type `C700.C707`. You should see:
 
 ```
-C700- A2 20 A0 00 A2 03 C9 3C
+C700- A2 20 A0 00 A2 03 A2 00
 ```
 
 If you see random bytes instead, /IOSEL isn't reaching the Pico.
@@ -159,7 +159,7 @@ With VGA off, the VGA pins are free. The SD card uses four of them:
 5. **Hard disk:** with an SD card prepared as below, power on and ProDOS boots from
    `HDD1`.
 6. **Disk manager:** from BASIC, type `CALL 50953` (slot 7) to pick which images are
-   mounted. The numbers for other slots are in the
+   in drives 1-8. The numbers for other slots are in the
    [firmware guide](docs/z80-hdd-firmware.md#disk-manager-choosing-images-from-the-apple).
 
 ## Preparing the microSD card
@@ -168,7 +168,10 @@ With VGA off, the VGA pins are free. The SD card uses four of them:
 * Put **ProDOS-order** hard disk images (`.PO`, `.HDV` or `.2MG`) in `A2`, up to
   32 MB each.
   * `A2/HDD1.PO` is drive 1 (boot).
-  * `A2/HDD2.PO` is drive 2 (optional).
+  * `A2/HDD2.PO` to `A2/HDD8.PO` are drives 2-8 (optional).
+  * ProDOS sees drives 1 and 2 in the card's slot. ProDOS 2.x typically adds drives
+    3 and 4 under a spare slot number. Drives 5-8 are for SmartPort-aware software, or
+    as a shelf to swap from with the disk manager.
   * Or give them any name and choose them with the disk manager, which saves your
     choice in `A2/CONFIG.TXT`.
 * DOS 3.3 `.dsk` floppy images are not supported; this is a hard disk.
@@ -183,10 +186,16 @@ With VGA off, the VGA pins are free. The SD card uses four of them:
 * [Firmware/src](Firmware/src): firmware source;
   [UPSTREAM.md](Firmware/src/UPSTREAM.md) lists every change from the V2 firmware
 
+## CP/M on the hard disk (experimental)
+
+PCPI's ProDOS hard disk driver can run Applicard CP/M from a partition inside a ProDOS
+volume. There's a [guide for the CFFA3000 card](https://planemo.org/2020/06/18/bootable-cp-m-system-on-the-cffa3000-compact-flash-hd-for-the-apple-ii/),
+and it should work the same way with this card in slot 7. It hasn't been tried yet.
+The [firmware guide](docs/z80-hdd-firmware.md#cpm-on-the-hard-disk-experimental) has the
+steps.
+
 ## Ideas for later
 
-* SmartPort support for more than two volumes
-* CP/M using the hard disk
 * File transfer over USB (with a VBUS-blocked cable)
 
 <br>

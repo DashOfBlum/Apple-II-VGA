@@ -1,8 +1,8 @@
 ; ---------------------------------------------------------------------------
 ; Briel card disk manager
 ;
-; Choose which SD card image is in drive 1 / drive 2 of the card's ProDOS
-; hard disk. Served by the card itself: CALL $Cn09 (e.g. CALL 50953 for
+; Choose which SD card image is in each of the card's 8 SmartPort drives
+; (ProDOS drives 1 and 2 of the slot are drives 1 and 2 here). Served by the card itself: CALL $Cn09 (e.g. CALL 50953 for
 ; slot 7) arms the card, and the slot ROM then boots this program instead of
 ; drive 1. It is loaded like a ProDOS boot block: block 0 at $0800, entered
 ; at $0801 with X = slot * 16, and block 0 loads the remaining blocks.
@@ -30,6 +30,8 @@ P1      = $1A
 P2      = $1B
 BLK     = $1C
 XSAVE   = $1D
+DRV     = $1E           ; drive being shown
+INDRV   = $1F           ; info record: drive the image is in (0 = none)
 
 CH      = $24
 CV      = $25
@@ -66,7 +68,9 @@ CMD_RESCAN  = $45
 ERR_NODEV    = $28
 ERR_NOTFOUND = $46
 
-ROWS    = 16            ; entries per page
+DRIVES  = 8
+ROWS    = 10            ; entries per page
+LIST    = DRIVES + 2    ; screen row of the first entry
 NAMELEN = 28            ; characters of file name shown
 
         .segment "UTIL"
@@ -148,20 +152,26 @@ redraw: jsr     HOME
         ora     #$B0
         jsr     COUT
 
-        lda     #1
+        lda     #$00            ; drives 1-8 on rows 1-8
+        sta     DRV
+@drive: ldx     DRV
+        inx
+        txa
         jsr     gotorow
+        lda     DRV
+        clc
+        adc     #'1'|$80
+        jsr     COUT
         jsr     print
-        .byte   "D1: ", 0
-        lda     #0
+        .byte   ": ", 0
+        lda     DRV
         jsr     showdrive
-        lda     #2
-        jsr     gotorow
-        jsr     print
-        .byte   "D2: ", 0
-        lda     #1
-        jsr     showdrive
+        inc     DRV
+        lda     DRV
+        cmp     #DRIVES
+        bne     @drive
 
-        lda     #3
+        lda     #LIST - 1
         jsr     dashes
 
 ; ---- entry list ----
@@ -185,7 +195,7 @@ redraw: jsr     HOME
         cmp     #ERR_NOTFOUND
         beq     @listed
         pha                     ; NODEV or other error
-        lda     #5
+        lda     #LIST + 1
         jsr     gotorow
         pla
         cmp     #ERR_NODEV
@@ -198,7 +208,7 @@ redraw: jsr     HOME
 
 @show:  lda     COUNT
         clc
-        adc     #4
+        adc     #LIST
         jsr     gotorow
         jsr     readinfo
         lda     #' '|$80
@@ -209,12 +219,10 @@ redraw: jsr     HOME
         jsr     COUT
         lda     #' '|$80
         jsr     COUT
-        lda     FLAGS           ; which drive is it in?
-        and     #$03
+        lda     INDRV           ; which drive is it in?
         beq     @nomark
-        lsr     a               ; 1 -> 0, 2 -> 1 (3 can't happen)
         clc
-        adc     #'1'|$80
+        adc     #'0'|$80
         bne     @mark
 @nomark:
         lda     #' '|$80
@@ -232,7 +240,7 @@ redraw: jsr     HOME
         lda     COUNT
         ora     PAGE
         bne     @footer
-        lda     #5
+        lda     #LIST + 1
         jsr     gotorow
         jsr     print
         .byte   "  NO .PO/.HDV/.2MG IMAGES IN /A2", 0
@@ -243,7 +251,7 @@ redraw: jsr     HOME
         lda     #21
         jsr     gotorow
         jsr     print
-        .byte   "A-P:CHOOSE  X:EJECT  R:RESCAN CARD", 0
+        .byte   "A-J:CHOOSE  X:EJECT  R:RESCAN CARD", 0
         lda     #22
         jsr     gotorow
         jsr     print
@@ -347,16 +355,16 @@ boot:   lda     #CMD_DISARM
 
 ; ===== Subroutines =========================================================
 
-; Ask "DRIVE 1 OR 2?". Out: C clear and A = 0/1, or C set if cancelled.
+; Ask "DRIVE 1-8?". Out: C clear and A = 0-7, or C set if cancelled.
 askdrive:
         lda     #23
         jsr     gotorow
         jsr     print
-        .byte   "PUT IN DRIVE 1 OR 2 (ESC=CANCEL)? ", 0
+        .byte   "DRIVE 1-8 (ESC=CANCEL)? ", 0
         jsr     RDKEY
         sec
         sbc     #'1'|$80
-        cmp     #2              ; C set if not 0 or 1
+        cmp     #DRIVES         ; C set if not 0-7
         rts
 
 ; Show the image mounted in drive A on the current line
@@ -381,9 +389,11 @@ showdrive:
         sta     CH
         jmp     prsize
 
-; Read the flags and block count of an info record
+; Read the drive, flags and block count of an info record
 readinfo:
         ldx     SLOT16
+        lda     REG_DATA,x
+        sta     INDRV
         lda     REG_DATA,x
         sta     FLAGS
         lda     REG_DATA,x

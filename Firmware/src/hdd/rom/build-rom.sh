@@ -1,6 +1,7 @@
 #!/bin/bash
 # Assemble the 6502 code and regenerate hdd/hddrom.h and hdd/hddutil.h:
-#   hddrom.s  - slot ROM ($Cn00): boot code + ProDOS block driver
+#   hddrom.s  - slot ROM ($Cn00): boot code + ProDOS/SmartPort driver,
+#               assembled once for each slot 1-7
 #   hddutil.s - disk manager, served by the card on CALL $Cn09
 # Needs cc65 (ca65/ld65) on PATH, or CC65_HOME pointing at a cc65 tree.
 # The generated headers are committed, so the firmware build itself does
@@ -14,6 +15,11 @@ trap 'rm -rf "$OUT"' EXIT
 assemble() { # name
   ca65 -o "$OUT/$1.o" -l "$OUT/$1.lst" "$1.s"
   ld65 -C "$1.cfg" -o "$OUT/$1.bin" "$OUT/$1.o"
+}
+
+assemble_rom() { # slot
+  ca65 -D SLOT=$1 -o "$OUT/hddrom$1.o" -l "$OUT/hddrom$1.lst" hddrom.s
+  ld65 -C hddrom.cfg -D __ROMBASE__=0xC${1}00 -o "$OUT/hddrom$1.bin" "$OUT/hddrom$1.o"
 }
 
 to_header() { # bin header array-name exact-size
@@ -34,7 +40,8 @@ print('%s: %d bytes' % (dst, len(data)))
 PY
 }
 
-assemble hddrom
+for slot in 1 2 3 4 5 6 7; do assemble_rom $slot; done
+cat "$OUT"/hddrom[1-7].bin > "$OUT/hddrom.bin"
 assemble hddutil
-to_header "$OUT/hddrom.bin" ../hddrom.h hdd_rom 256
+to_header "$OUT/hddrom.bin" ../hddrom.h hdd_rom 1792
 to_header "$OUT/hddutil.bin" ../hddutil.h hdd_util 0

@@ -98,7 +98,7 @@ fitted yet, enter the monitor (`CALL -151`) and type `C700.C707`. You should
 see:
 
 ```
-C700- A2 20 A0 00 A2 03 C9 3C
+C700- A2 20 A0 00 A2 03 A2 00
 ```
 
 That's the boot ROM. Without the bodge you get floating-bus garbage instead.
@@ -142,7 +142,8 @@ four of them (SPI1):
 * Put **ProDOS-order** images in it:
   * `A2/HDD1.PO`: drive 1, the boot volume. `.HDV` and ProDOS-order
     `.2MG` also work (`A2/HDD1.HDV`, `A2/HDD1.2MG`).
-  * `A2/HDD2.PO`: drive 2 (optional).
+  * `A2/HDD2.PO` ... `A2/HDD8.PO`: drives 2-8 (optional). Drives 3-8
+    are SmartPort-only; see [z80-hdd-firmware.md](z80-hdd-firmware.md#using-the-hard-disk).
   * Each image can be up to 32 MB, which is ProDOS's limit (65,535 blocks).
 * The easiest way to pick images is the built-in **disk manager**
   (`CALL 50953` for slot 7, see [z80-hdd-firmware.md](z80-hdd-firmware.md)).
@@ -150,9 +151,11 @@ four of them (SPI1):
   ```
   HDD1=/A2/Total Replay.hdv
   HDD2=/A2/Work.po
+  HDD3=
   ```
-  `HDD2=` with nothing after it leaves drive 2 empty. If there's no line
-  for a drive, the default `A2/HDDn.PO`/`.HDV`/`.2MG` name is used.
+  A line like `HDD3=` with nothing after it leaves that drive empty. If
+  there's no line for a drive, the default `A2/HDDn.PO`/`.HDV`/`.2MG` name
+  is used. The disk manager writes a line for each of the 8 drives.
 * To protect an image from writes, set its read-only attribute on the PC.
 * DOS 3.3-order `.dsk` floppy images are **not** supported. This is a
   block device, like a real hard disk.

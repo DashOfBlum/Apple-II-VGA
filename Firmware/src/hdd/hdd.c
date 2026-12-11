@@ -1,4 +1,4 @@
-// ProDOS block device backed by disk images on a microSD card.
+// SmartPort / ProDOS block device backed by disk images on a microSD card.
 //
 // Split across the two RP2040 cores:
 //   core 1 (bus interface, time critical): hdd_businterface() latches
@@ -24,7 +24,7 @@
 #include "hdd/sdspi.h"
 #include "ff.h"
 
-#define HDD_UNITS 2
+#define HDD_UNITS 8         // SmartPort units 1-8 (ProDOS drives 1/2 = units 1/2)
 
 // ProDOS MLI error codes returned by the block driver
 #define PRODOS_OK         0x00
@@ -34,6 +34,13 @@
 #define PRODOS_WPROT      0x2B
 #define PRODOS_NOTFOUND   0x46
 
+// SmartPort error codes (in addition to the ProDOS ones above)
+#define SP_BADPCNT        0x04
+#define SP_BADUNIT        0x11
+#define SP_BADCTL         0x21
+#define SP_BADBLOCK       0x2D
+#define SP_OFFLINE        0x2F
+
 #define STATUS_BUSY       0x80
 
 // ProDOS block driver commands
@@ -41,7 +48,21 @@
 #define CMD_READ    0x01
 #define CMD_WRITE   0x02
 #define CMD_FORMAT  0x03
-// Card management commands (used by the ROM and the disk manager)
+// ProDOS commands: parameter 0 is the ProDOS unit byte. The ROM uses its
+// otherwise unused low bits to flag the boot read:
+#define UNIT_ARM    0x01  // serve the disk manager as drive 1 from now on
+#define UNIT_BOOT   0x02  // boot read: fail unless block 0 is a boot block
+// SmartPort: command $80 + SmartPort command, parameters = the first 8
+// bytes of the caller's parameter list.
+#define CMD_SMARTPORT 0x80
+#define SP_STATUS     0x00
+#define SP_READBLOCK  0x01
+#define SP_WRITEBLOCK 0x02
+#define SP_FORMAT     0x03
+#define SP_CONTROL    0x04
+#define SP_INIT       0x05
+// Card management commands (used by the disk manager; parameter 0 is the
+// drive index 0-7)
 #define CMD_ARM     0x40  // serve the disk manager as drive 1 until disarmed
 #define CMD_DISARM  0x41
 #define CMD_LIST    0x42  // block = index: image info for /A2 entry #index
@@ -50,11 +71,10 @@
 #define CMD_RESCAN  0x45  // re-initialise the SD card and remount
 
 // Image info record (CMD_LIST / CMD_INFO), returned in the data buffer:
-//   +0 flags: bit 0 in drive 1, bit 1 in drive 2, bit 7 read-only
-//   +1 blocks lo, +2 blocks hi
-//   +3 file name, zero terminated (at most HDD_NAME_MAX characters)
-#define INFO_IN_D1   0x01
-#define INFO_IN_D2   0x02
+//   +0 drive the image is in (1-8), or 0
+//   +1 flags: bit 7 read-only
+//   +2 blocks lo, +3 blocks hi
+//   +4 file name, zero terminated (at most HDD_NAME_MAX characters)
 #define INFO_RDONLY  0x80
 #define HDD_NAME_MAX 63
 
@@ -82,7 +102,7 @@ static bool fs_mounted = false;
 static hdd_unit_t units[HDD_UNITS];
 
 // Shared between cores
-static volatile uint8_t hdd_param[4];
+static volatile uint8_t hdd_param[8];
 static volatile uint8_t hdd_param_ptr;
 static volatile uint8_t hdd_buf[512];
 static volatile uint16_t hdd_data_ptr;
@@ -103,32 +123,22 @@ static absolute_time_t retry_deadline;
 
 void hdd_rom_install(void) {
     for(int slot = 1; slot <= 7; slot++) {
+        // The ROM is assembled for each slot; it fills the whole page (the
+        // V2 config window is disabled in this build, see common/main.c)
         volatile uint8_t *page = apple_memory + 0xC000 + (slot << 8);
-        // $Cn00-$CnEB: boot code and driver. $CnEC-$CnFB is left to the
-        // V2 config window and identification bytes.
-        for(int i = 0; i < 0xEC; i++) page[i] = hdd_rom[i];
+        for(int i = 0; i < 256; i++) page[i] = hdd_rom[(slot - 1) * 256 + i];
 
         // Sane idle values for the HDD registers of every slot
         volatile uint8_t *io = apple_memory + 0xC080 + (slot << 4);
         io[HDD_REG_CMD] = PRODOS_OK;
+        io[HDD_REG_PARM] = 0;
         io[HDD_REG_DATA] = 0;
-    }
-    hdd_restore_ids();
-}
-
-void __time_critical_func(hdd_restore_ids)(void) {
-    for(int slot = 1; slot <= 7; slot++) {
-        volatile uint8_t *page = apple_memory + 0xC000 + (slot << 8);
-        page[0xFC] = hdd_rom[0xFC];
-        page[0xFD] = hdd_rom[0xFD];
-        page[0xFE] = hdd_rom[0xFE];
-        page[0xFF] = hdd_rom[0xFF];
+        io[HDD_REG_RST] = 0;
     }
 }
 
 void __time_critical_func(hdd_apple_reset)(void) {
     util_armed = false;
-    hdd_restore_ids();
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +162,11 @@ void __time_critical_func(hdd_businterface)(uint32_t address, uint32_t value) {
         break;
 
     case HDD_REG_PARM:
-        if(write && (hdd_param_ptr < sizeof(hdd_param))) {
+        if(write && !hdd_pending && (hdd_param_ptr < sizeof(hdd_param))) {
+            // Echo parameter bytes 2/3 (the SmartPort buffer pointer) in
+            // the PARM/RST read registers for the ROM
+            if(hdd_param_ptr == 2) io[HDD_REG_PARM] = data;
+            if(hdd_param_ptr == 3) io[HDD_REG_RST] = data;
             hdd_param[hdd_param_ptr++] = data;
         }
         break;
@@ -406,18 +420,19 @@ static bool find_image(uint16_t index, FILINFO *info) {
 }
 
 static void put_info(const char *path, const char *name, uint32_t blocks, bool readonly) {
-    uint8_t flags = readonly ? INFO_RDONLY : 0;
+    uint8_t drive = 0;
     for(int u = 0; u < HDD_UNITS; u++) {
-        if(units[u].mounted && (strcasecmp(units[u].path, path) == 0)) flags |= (1 << u);
+        if(units[u].mounted && (strcasecmp(units[u].path, path) == 0)) drive = u + 1;
     }
     if(blocks > 0xFFFF) blocks = 0xFFFF;
 
     memset((void *)hdd_buf, 0, sizeof(hdd_buf));
-    hdd_buf[0] = flags;
-    hdd_buf[1] = blocks & 0xFF;
-    hdd_buf[2] = (blocks >> 8) & 0xFF;
+    hdd_buf[0] = drive;
+    hdd_buf[1] = readonly ? INFO_RDONLY : 0;
+    hdd_buf[2] = blocks & 0xFF;
+    hdd_buf[3] = (blocks >> 8) & 0xFF;
     for(int i = 0; (i < HDD_NAME_MAX) && name[i]; i++) {
-        hdd_buf[3 + i] = name[i];
+        hdd_buf[4 + i] = name[i];
     }
 }
 
@@ -433,6 +448,7 @@ static uint8_t do_list(uint16_t index) {
 }
 
 static uint8_t do_info(int u) {
+    if(u >= HDD_UNITS) return PRODOS_BADCMD;
     if(!fs_mounted || !units[u].mounted) return PRODOS_NODEV;
     const char *name = strrchr(units[u].path, '/');
     name = name ? name + 1 : units[u].path;
@@ -444,6 +460,7 @@ static uint8_t do_mount(int u, uint16_t index) {
     static FILINFO info;
     char path[PATH_MAX_LEN];
 
+    if(u >= HDD_UNITS) return PRODOS_BADCMD;
     if(!fs_mounted) return PRODOS_NODEV;
 
     if(index == 0xFFFF) {
@@ -533,6 +550,159 @@ static void flush_writes(void) {
     dirty = false;
 }
 
+// ---------------------------------------------------------------------------
+// Core 0: SmartPort
+// ---------------------------------------------------------------------------
+
+// Units reported to SmartPort: up to the highest one with an image, at
+// least 2 (the two ProDOS drives).
+static int sp_unit_count(void) {
+    int n = 2;
+    for(int u = 2; u < HDD_UNITS; u++) {
+        if(units[u].mounted) n = u + 1;
+    }
+    return n;
+}
+
+// Device status byte (SmartPort STATUS code 0 / DIB)
+static uint8_t sp_status_byte(int u, uint32_t *blocks) {
+    uint8_t st = 0xA8;              // block device, read and format allowed
+    *blocks = 0;
+    if(util_armed && (u == 0)) {
+        *blocks = UTIL_BLOCKS;
+        return st | 0x10 | 0x04;    // online, write protected
+    }
+    if(fs_mounted && units[u].mounted) {
+        *blocks = units[u].blocks;
+        st |= 0x10;                 // online
+        st |= units[u].readonly ? 0x04 : 0x40;
+    } else {
+        st |= 0x40;
+    }
+    return st;
+}
+
+static uint8_t sp_status(int unit, uint8_t code, uint16_t *len) {
+    int count = sp_unit_count();
+
+    memset((void *)hdd_buf, 0, 32);
+    if(unit == 0) {
+        if(code != 0) return SP_BADCTL;
+        hdd_buf[0] = count;         // number of devices
+        hdd_buf[1] = 0x40;          // no interrupt pending
+        *len = 8;
+        return PRODOS_OK;
+    }
+    if(unit > count) return PRODOS_NODEV;
+
+    uint32_t blocks;
+    hdd_buf[0] = sp_status_byte(unit - 1, &blocks);
+    hdd_buf[1] = blocks & 0xFF;
+    hdd_buf[2] = (blocks >> 8) & 0xFF;
+    hdd_buf[3] = (blocks >> 16) & 0xFF;
+    switch(code) {
+    case 0:     // device status
+        *len = 4;
+        return PRODOS_OK;
+    case 3: {   // device information block
+        char name[17];
+        snprintf(name, sizeof(name), "BRIEL HDD %d", unit);
+        size_t n = strlen(name);
+        hdd_buf[4] = n;
+        memset((void *)(hdd_buf + 5), ' ', 16);
+        memcpy((void *)(hdd_buf + 5), name, n);
+        hdd_buf[21] = 0x02;         // type: hard disk
+        hdd_buf[22] = 0x00;         // subtype
+        hdd_buf[23] = 0x01;         // firmware version 1.0
+        hdd_buf[24] = 0x00;
+        *len = 25;
+        return PRODOS_OK;
+    }
+    }
+    return SP_BADCTL;
+}
+
+static uint8_t do_smartport(uint8_t cmd, uint16_t *len) {
+    static const uint8_t pcounts[] = { 3, 3, 3, 1, 3, 1 };
+    uint8_t pcount = hdd_param[0];
+    int unit = hdd_param[1];
+    uint32_t block = hdd_param[4] | (hdd_param[5] << 8) | ((uint32_t)hdd_param[6] << 16);
+
+    if(cmd > SP_INIT) return PRODOS_BADCMD;   // also extended and char cmds
+    if(pcount != pcounts[cmd]) return SP_BADPCNT;
+
+    switch(cmd) {
+    case SP_STATUS:
+        return sp_status(unit, hdd_param[4], len);
+    case SP_INIT:
+        return (unit == 0) ? PRODOS_OK : SP_BADUNIT;
+    case SP_CONTROL:
+        if(unit > sp_unit_count()) return PRODOS_NODEV;
+        return (hdd_param[4] == 0) ? PRODOS_OK : SP_BADCTL;   // 0 = reset
+    }
+
+    // Block commands
+    if(unit == 0) return SP_BADUNIT;
+    if(unit > sp_unit_count()) return PRODOS_NODEV;
+    int u = unit - 1;
+    if(util_armed && (u == 0)) {
+        uint8_t result = do_util(cmd, block);
+        if((cmd == SP_READBLOCK) && (result == PRODOS_OK)) *len = 512;
+        return result;
+    }
+    if(!fs_mounted || !units[u].mounted) return SP_OFFLINE;
+    hdd_unit_t *uptr = &units[u];
+    switch(cmd) {
+    case SP_READBLOCK:
+    case SP_WRITEBLOCK: {
+        if(block >= uptr->blocks) return SP_BADBLOCK;
+        uint8_t result = do_blockio(uptr, block, cmd == SP_WRITEBLOCK);
+        if((cmd == SP_READBLOCK) && (result == PRODOS_OK)) *len = 512;
+        return result;
+    }
+    case SP_FORMAT:
+        return uptr->readonly ? PRODOS_WPROT : PRODOS_OK;
+    }
+    return PRODOS_BADCMD;
+}
+
+// ---------------------------------------------------------------------------
+// Core 0: command dispatch
+// ---------------------------------------------------------------------------
+
+// ProDOS block driver command (drive 1/2 of the slot)
+static uint8_t do_prodos(uint8_t cmd, uint16_t *len) {
+    uint8_t unitbyte = hdd_param[0];
+    int u = (unitbyte >> 7) & 1;
+    uint32_t block = hdd_param[1] | ((uint32_t)hdd_param[2] << 8);
+    hdd_unit_t *unit = &units[u];
+    uint8_t result;
+
+    if(unitbyte & UNIT_ARM) util_armed = true;
+
+    if(util_armed && (u == 0)) {
+        result = do_util(cmd, block);
+    } else if(!fs_mounted || !unit->mounted) {
+        result = PRODOS_NODEV;
+    } else {
+        switch(cmd) {
+        case CMD_STATUS: result = do_status(unit); break;
+        case CMD_READ:   result = do_blockio(unit, block, false); break;
+        case CMD_WRITE:  result = do_blockio(unit, block, true); break;
+        case CMD_FORMAT: result = unit->readonly ? PRODOS_WPROT : PRODOS_OK; break;
+        default:         result = PRODOS_BADCMD; break;
+        }
+    }
+
+    if((cmd == CMD_READ) && (result == PRODOS_OK)) {
+        // Boot read: an empty block 0 is not bootable, so let the ROM
+        // carry on with the next slot instead of jumping into zeros
+        if((unitbyte & UNIT_BOOT) && (hdd_buf[0] == 0)) return PRODOS_IOERR;
+        *len = 512;
+    }
+    return result;
+}
+
 void hdd_task(void) {
     if(!hdd_pending) {
         // Idle housekeeping
@@ -550,18 +720,20 @@ void hdd_task(void) {
     __dmb();
     uint8_t cmd = hdd_cmd;
     volatile uint8_t *io = hdd_io;
-    int u = hdd_param[0] & 1;
-    uint32_t block = hdd_param[1] | ((uint32_t)hdd_param[2] << 8);
-    hdd_unit_t *unit = &units[u];
+    int u = hdd_param[0];
+    uint16_t index = hdd_param[1] | (hdd_param[2] << 8);
+    uint16_t len = 0;      // bytes the ROM copies into the caller's buffer
     uint8_t result;
 
-    if(cmd >= CMD_ARM) {
+    if(cmd & CMD_SMARTPORT) {
+        result = do_smartport(cmd & 0x7F, &len);
+    } else if(cmd >= CMD_ARM) {
         switch(cmd) {
         case CMD_ARM:    util_armed = true;  result = PRODOS_OK; break;
         case CMD_DISARM: util_armed = false; result = PRODOS_OK; break;
-        case CMD_LIST:   result = do_list(block); break;
+        case CMD_LIST:   result = do_list(index); break;
         case CMD_INFO:   result = do_info(u); break;
-        case CMD_MOUNT:  result = do_mount(u, block); break;
+        case CMD_MOUNT:  result = do_mount(u, index); break;
         case CMD_RESCAN:
             if(dirty) flush_writes();
             try_mount();
@@ -569,26 +741,18 @@ void hdd_task(void) {
             break;
         default:         result = PRODOS_BADCMD; break;
         }
-    } else if(util_armed && (u == 0)) {
-        result = do_util(cmd, block);
-    } else if(!fs_mounted || !unit->mounted) {
-        result = PRODOS_NODEV;
     } else {
-        switch(cmd) {
-        case CMD_STATUS: result = do_status(unit); break;
-        case CMD_READ:   result = do_blockio(unit, block, false); break;
-        case CMD_WRITE:  result = do_blockio(unit, block, true); break;
-        case CMD_FORMAT: result = unit->readonly ? PRODOS_WPROT : PRODOS_OK; break;
-        default:         result = PRODOS_BADCMD; break;
-        }
+        result = do_prodos(cmd, &len);
     }
 
-    // Present the first data byte, re-arm command handling, then release
-    // the busy flag last: the 6502 only issues its next command after it
-    // has seen the status change.
+    // Present the first data byte and the copy length, re-arm command
+    // handling, then release the busy flag last: the 6502 only issues its
+    // next command after it has seen the status change.
     hdd_data_ptr = 0;
     hdd_readmode = true;
     io[HDD_REG_DATA] = hdd_buf[0];
+    io[HDD_REG_PARM] = len >> 8;      // whole pages
+    io[HDD_REG_RST] = len & 0xFF;     // plus this many bytes
     hdd_pending = false;
     __dmb();
     io[HDD_REG_CMD] = result;

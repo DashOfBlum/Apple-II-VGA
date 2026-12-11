@@ -104,7 +104,7 @@ void __time_critical_func(z80_businterface)(uint32_t address, uint32_t value) {
     if(reset_state == 3) {
         z80_res = 1;
 #ifdef FUNCTION_HDD
-        // The V2 config window can overwrite the ProDOS ID bytes
+        // Leave the disk manager
         hdd_apple_reset();
 #endif
     }

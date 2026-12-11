@@ -50,7 +50,9 @@ static void __noinline __time_critical_func(core1_loop)() {
             } else if(CARD_IOSEL) {
                 cardslot = (address >> 8) & 0x7;
 
-                // Config memory in card slot-rom address space
+#ifndef FUNCTION_HDD
+                // Config memory in card slot-rom address space. The HDD
+                // build uses the whole page for its SmartPort ROM.
                 if(ACCESS_WRITE) {
                     if((address & 0xFF) == 0xEC) {
                         apple_memory[address] = (value & 0xff);
@@ -80,6 +82,7 @@ static void __noinline __time_critical_func(core1_loop)() {
                     apple_memory[address-1] = (cfptr >> 8) & 0xff;
                     apple_memory[address-2] = cfptr & 0xff;
                 }
+#endif
             }
 #ifdef FUNCTION_VGA
         } else if(current_machine == MACHINE_AUTO) {

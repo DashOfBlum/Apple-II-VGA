@@ -219,6 +219,21 @@ class Apple:
         self.call(ROMBASE + m[ROMBASE + 0xFF], set())
         return self.mpu.p & 1, self.mpu.a, self.mpu.x, self.mpu.y
 
+    def smartport(self, cmd, plist):
+        """JSR to the SmartPort entry with an inline command and parameter
+        list (bytes, placed at $0310). Returns (carry, A, SP after)."""
+        m = self.mem
+        entry = ROMBASE + m[ROMBASE + 0xFF] + 3
+        code = [0x20, entry & 0xFF, entry >> 8, cmd, 0x10, 0x03]
+        for i, b in enumerate(code):
+            m[0x300 + i] = b
+        for i, b in enumerate(plist):
+            m[0x310 + i] = b
+        self.mpu.sp = 0xFF
+        self.mpu.pc = 0x300
+        self.run({0x306})
+        return self.mpu.p & 1, self.mpu.a, self.mpu.sp
+
     def boot(self):
         self.mem[0x00], self.mem[0x01] = 0x00, 0xC0 + SLOT
         self.mpu.sp = 0xFF
@@ -258,6 +273,12 @@ def start_manager(apple):
 # Tests
 # ---------------------------------------------------------------------------
 
+def config(*paths):
+    """Expected CONFIG.TXT for drives 1..n (the rest empty)."""
+    paths = list(paths) + [''] * (8 - len(paths))
+    return ''.join('HDD%d=%s\r\n' % (i + 1, p) for i, p in enumerate(paths)).encode()
+
+
 def main():
     tmp = tempfile.mkdtemp()
     card = os.path.join(tmp, 'sd.img')
@@ -266,6 +287,7 @@ def main():
     games = prodos_image(1600, 2)
     ro_body = prodos_image(100, 3)
     big = prodos_image(65535, 4)
+    blank = bytes(512 * 16)
     make_card(card, [
         ('/A2/HDD1.PO', bytes(hdd1)),
         ('/A2/Games Collection.hdv', bytes(games)),
@@ -273,6 +295,7 @@ def main():
         ('/A2/README.TXT', b'not an image'),
         ('/A2/._HDD1.PO', b'macos junk'),
         ('/A2/Big Volume.po', bytes(big)),
+        ('/A2/Blank.po', blank),
     ])
 
     lib.hdd_rom_install()
@@ -280,8 +303,13 @@ def main():
     apple = Apple()
 
     m = apple.mem
-    check('ROM signature', [m[ROMBASE + i] for i in (1, 3, 5, 7)] == [0x20, 0x00, 0x03, 0x3C])
-    check('ROM CnFF entry', m[ROMBASE + 0xFF] < 0xEC)
+    check('SmartPort signature', [m[ROMBASE + i] for i in (1, 3, 5, 7, 0xFB)] == [0x20, 0x00, 0x03, 0x00, 0x00])
+    check('ROM CnFF entry', m[ROMBASE + 0xFF] < 0xFB)
+    check('ROM assembled per slot',
+          all(lib.host_peek(0xC000 + s * 256 + 0xFF) == m[ROMBASE + 0xFF] for s in range(1, 8)) and
+          # "STA REG_CMD" uses each slot's own register address
+          bytes(lib.host_peek(0xC600 + i) for i in range(256)).count(bytes([0x8D, 0xEC, 0xC0])) == 1 and
+          bytes(m[ROMBASE + i] for i in range(256)).count(bytes([0x8D, 0xFC, 0xC0])) == 1)
 
     # ---- boot and block driver against the real firmware ---------------
     check('boot -> $0801', apple.boot() == 0x0801)
@@ -290,6 +318,10 @@ def main():
 
     c, a, x, y = apple.driver(0, SLOT * 16, 0, 0)
     check('STATUS drive 1 = 280 blocks', (c, a, x | y << 8) == (0, 0, 280), (c, a, x, y))
+
+    m[0x44], m[0x45] = 0x00, 0x20
+    apple.call(ROMBASE + m[ROMBASE + 0xFF], set())
+    check('driver preserves $44/$45', (m[0x44], m[0x45]) == (0x00, 0x20))
 
     c, a, _, _ = apple.driver(1, SLOT * 16, 0x2000, 279)
     check('READ last block', c == 0 and bytes(m[0x2000:0x2200]) == bytes(hdd1[279 * 512:]))
@@ -327,40 +359,40 @@ def main():
     # ---- disk manager ----------------------------------------------------
     start_manager(apple)
     scr = apple.screen()
-    print('\n'.join('    |' + l for l in scr[:12]))
+    print('\n'.join('    |' + l for l in scr))
     check('manager title', scr[0].startswith('BRIEL CARD DISK MANAGER') and scr[0].endswith('SLOT 7'), scr[0])
-    check('manager D1', scr[1].startswith('D1: HDD1.PO') and scr[1].endswith('140K'), scr[1])
-    check('manager D2 empty', scr[2] == 'D2: -', scr[2])
-    names = [l[5:33].rstrip() for l in scr[4:20] if l.strip()]
+    check('manager drive 1', scr[1].startswith('1: HDD1.PO') and scr[1].endswith('140K'), scr[1])
+    check('manager drives 2-8 empty', scr[2:9] == ['%d: -' % d for d in range(2, 9)], scr[2:9])
+    names = [l[5:33].rstrip() for l in scr[10:20] if l.strip()]
     check('image list (filtered, directory order)',
-          names == ['HDD1.PO', 'GAMES COLLECTION.HDV', 'LOCKED.2MG', 'BIG VOLUME.PO'], names)
-    check('D1 marker on HDD1.PO', scr[4][:5] == ' A 1 ', scr[4])
-    check('size column', scr[5].endswith('800K') and scr[7].endswith('32767K'), (scr[5], scr[7]))
+          names == ['HDD1.PO', 'GAMES COLLECTION.HDV', 'LOCKED.2MG', 'BIG VOLUME.PO', 'BLANK.PO'], names)
+    check('drive 1 marker on HDD1.PO', scr[10][:5] == ' A 1 ', scr[10])
+    check('size column', scr[11].endswith('800K') and scr[13].endswith('32767K'), (scr[11], scr[13]))
 
     # Put "Games Collection.hdv" in drive 2
     run_ui(apple, ['b', '2'])
     scr = apple.screen()
-    check('mount B in drive 2', scr[2].startswith('D2: GAMES COLLECTION.HDV'), scr[2])
-    check('D2 marker', scr[5][:5] == ' B 2 ', scr[5])
+    check('mount B in drive 2', scr[2].startswith('2: GAMES COLLECTION.HDV'), scr[2])
+    check('drive 2 marker', scr[11][:5] == ' B 2 ', scr[11])
     cfg = read_file('/A2/CONFIG.TXT')
-    check('CONFIG.TXT saved',
-          cfg == b'HDD1=/A2/HDD1.PO\r\nHDD2=/A2/Games Collection.hdv\r\n', cfg)
+    check('CONFIG.TXT saved', cfg == config('/A2/HDD1.PO', '/A2/Games Collection.hdv'), cfg)
 
     # Moving HDD1.PO to drive 2 must not leave it open twice
     run_ui(apple, ['A', '2'])
     scr = apple.screen()
-    check('move A to drive 2', scr[1] == 'D1: -' and scr[2].startswith('D2: HDD1.PO'), scr[1:3])
+    check('move A to drive 2', scr[1] == '1: -' and scr[2].startswith('2: HDD1.PO'), scr[1:3])
 
     # Locked 2MG in drive 1, eject drive 2
     run_ui(apple, ['C', '1', 'X', '2'])
     scr = apple.screen()
-    check('locked 2MG shows R/O', scr[1].startswith('D1: LOCKED.2MG (R/O)'), scr[1])
-    check('eject drive 2', scr[2] == 'D2: -', scr[2])
-    check('CONFIG.TXT after eject', read_file('/A2/CONFIG.TXT') == b'HDD1=/A2/Locked.2mg\r\nHDD2=\r\n')
+    check('locked 2MG shows R/O', scr[1].startswith('1: LOCKED.2MG (R/O)'), scr[1])
+    check('eject drive 2', scr[2] == '2: -', scr[2])
+    check('CONFIG.TXT after eject', read_file('/A2/CONFIG.TXT') == config('/A2/Locked.2mg'))
 
     # Cancel and invalid keys change nothing
-    run_ui(apple, ['A', '\x1b', 'Z', '9'])
-    check('cancel keeps drives', apple.screen()[1].startswith('D1: LOCKED.2MG'))
+    run_ui(apple, ['A', '\x1b', 'K', '9', 'A', '9'])
+    check('cancel and bad keys keep drives', apple.screen()[1].startswith('1: LOCKED.2MG') and
+          apple.screen()[2:9] == ['%d: -' % d for d in range(2, 9)], apple.screen()[1:9])
 
     # ESC: disarm and boot drive 1 (the 2MG, data after its 64-byte header)
     pc = run_ui(apple, ['\x1b'])
@@ -387,7 +419,7 @@ def main():
     lib.host_remove_card()
     run_ui(apple, ['R'])
     scr = apple.screen()
-    check('rescan without card', 'NO SD CARD' in scr[5] and scr[1] == 'D1: -', scr[:6])
+    check('rescan without card', 'NO SD CARD' in scr[11] and scr[1] == '1: -', scr[:12])
     pc = run_ui(apple, ['\r'])
     check('boot with no card -> next slot', pc == 0xFABA, '%s' % pc)
 
@@ -397,6 +429,88 @@ def main():
     lib.hdd_task()
     c, a, x, y = apple.driver(0, SLOT * 16, 0, 0)
     check('late card insert mounts', (c, x | y << 8) == (0, 100), (c, a, x, y))
+
+    # ---- SmartPort --------------------------------------------------------
+    unit = SLOT * 16
+    c, a, s = apple.smartport(0x00, [3, 0, 0x00, 0x20, 0])
+    check('SP STATUS unit 0', (c, a, m[0x2000], m[0x2001]) == (0, 0, 2, 0x40), (c, a, m[0x2000]))
+    check('SP returns past the inline bytes', s == 0xFF, hex(s))
+
+    # Images in drives 3, 5 and 8 via the disk manager
+    start_manager(apple)
+    run_ui(apple, ['A', '3', 'B', '5', 'D', '8'])
+    scr = apple.screen()
+    check('manager drives 3/5/8', scr[3].startswith('3: HDD1.PO') and scr[5].startswith('5: GAMES') and
+          scr[8].startswith('8: BIG VOLUME.PO') and scr[4] == '4: -', scr[1:9])
+    check('CONFIG.TXT with 8 drives', read_file('/A2/CONFIG.TXT') ==
+          config('/A2/Locked.2mg', '', '/A2/HDD1.PO', '', '/A2/Games Collection.hdv', '', '', '/A2/Big Volume.po'))
+    run_ui(apple, ['\x1b'])
+
+    c, a, _ = apple.smartport(0x00, [3, 0, 0x00, 0x20, 0])
+    check('SP device count follows the highest drive', (c, a, m[0x2000]) == (0, 0, 8), (c, a, m[0x2000]))
+
+    for i in range(16):
+        m[0x2000 + i] = 0xEE
+    c, a, _ = apple.smartport(0x00, [3, 5, 0x00, 0x20, 0])
+    check('SP STATUS unit 5', (c, a) == (0, 0) and list(m[0x2000:0x2004]) == [0xF8, 1600 & 0xFF, 1600 >> 8, 0],
+          (c, a, list(m[0x2000:0x2005])))
+    check('SP STATUS copies only 4 bytes', m[0x2004] == 0xEE)
+    c, a, _ = apple.smartport(0x00, [3, 1, 0x00, 0x20, 0])
+    check('SP STATUS read-only unit', (c, a, list(m[0x2000:0x2003])) == (0, 0, [0xBC, 100, 0]), list(m[0x2000:0x2004]))
+    c, a, _ = apple.smartport(0x00, [3, 4, 0x00, 0x20, 0])
+    check('SP STATUS empty unit is offline', (c, a, m[0x2000] & 0x10) == (0, 0, 0), (c, a, m[0x2000]))
+
+    c, a, _ = apple.smartport(0x00, [3, 8, 0x00, 0x21, 3])
+    dib = bytes(m[0x2100:0x2119])
+    check('SP DIB', c == 0 and dib[0] == 0xF8 and dib[1:4] == bytes([0xFF, 0xFF, 0]) and
+          dib[4:21] == b'\x0bBRIEL HDD 8     ' and dib[21] == 2, (c, a, dib))
+
+    m[0x44], m[0x45] = 0x34, 0x12
+    c, a, _ = apple.smartport(0x01, [3, 3, 0x00, 0x40, 279 & 0xFF, 279 >> 8, 0])
+    check('SP READBLOCK unit 3', (c, a) == (0, 0) and bytes(m[0x4000:0x4200]) == bytes(hdd1[279 * 512:]), (c, a))
+    check('SP preserves $44/$45', (m[0x44], m[0x45]) == (0x34, 0x12))
+
+    data = bytes(random.Random(10).getrandbits(8) for _ in range(512))
+    for i, b in enumerate(data):
+        m[0x5000 + i] = b
+    c, a, _ = apple.smartport(0x02, [3, 5, 0x00, 0x50, 0x3F, 0x06, 0])
+    check('SP WRITEBLOCK unit 5 block 1599', (c, a) == (0, 0), (c, a))
+    check('block 1599 on the SD card', read_file('/A2/Games Collection.hdv', 1599 * 512) == data)
+    c, a, _ = apple.smartport(0x01, [3, 5, 0x00, 0x60, 0x3F, 0x06, 0])
+    check('SP READBLOCK back', c == 0 and bytes(m[0x6000:0x6200]) == data, (c, a))
+    c, a, _ = apple.smartport(0x01, [3, 8, 0x00, 0x60, 0xFE, 0xFF, 0])
+    check('SP READBLOCK block 65534', c == 0 and bytes(m[0x6000:0x6200]) == bytes(big[65534 * 512:]), (c, a))
+
+    for name, cmd, plist, want in [
+        ('READBLOCK past end -> $2D', 0x01, [3, 5, 0, 0x60, 0x40, 0x06, 0], 0x2D),
+        ('24-bit block past end -> $2D', 0x01, [3, 8, 0, 0x60, 0, 0, 1], 0x2D),
+        ('empty unit -> $2F', 0x01, [3, 4, 0, 0x60, 0, 0, 0], 0x2F),
+        ('unit 9 -> $28', 0x01, [3, 9, 0, 0x60, 0, 0, 0], 0x28),
+        ('unit 0 READBLOCK -> $11', 0x01, [3, 0, 0, 0x60, 0, 0, 0], 0x11),
+        ('write-protected -> $2B', 0x02, [3, 1, 0, 0x50, 0, 0, 0], 0x2B),
+        ('bad parameter count -> $04', 0x01, [2, 3, 0, 0x60, 0, 0, 0], 0x04),
+        ('extended command -> $01', 0x41, [3, 3, 0, 0x60, 0, 0, 0, 0, 0], 0x01),
+        ('character READ -> $01', 0x08, [4, 3, 0, 0x60, 0, 2, 0, 0, 0], 0x01),
+        ('STATUS code 1 -> $21', 0x00, [3, 3, 0, 0x60, 1], 0x21),
+        ('CONTROL reset', 0x04, [3, 3, 0, 0x60, 0], 0x00),
+        ('INIT', 0x05, [1, 0], 0x00),
+        ('FORMAT', 0x03, [1, 3], 0x00),
+    ]:
+        c, a, _ = apple.smartport(cmd, plist)
+        check('SP ' + name, (c, a) == (int(want != 0), want), (c, hex(a)))
+
+    # ---- boot block check -------------------------------------------------
+    start_manager(apple)
+    run_ui(apple, ['E', '2'])
+    run_ui(apple, ['\x1b'])
+    c, a, _, _ = apple.driver(1, 0x80 | SLOT * 16, 0x2000, 0)
+    check('blank block 0 reads fine', (c, a) == (0, 0), (c, a))
+    c, a, _, _ = apple.driver(1, 0x80 | SLOT * 16 | 2, 0x2000, 0)
+    check('blank block 0 is not bootable', (c, a) == (1, 0x27), (c, a))
+    start_manager(apple)
+    run_ui(apple, ['E', '1'])
+    pc = run_ui(apple, ['\x1b'])
+    check('blank boot volume -> next slot', pc == 0xFABA, '%s' % pc)
 
     print('\n%d failure(s)' % fails)
     return 1 if fails else 0

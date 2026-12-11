@@ -6,8 +6,8 @@
    card with its own 64K of RAM. The Z80 runs on the Pico, and CP/M talks to
    the Apple through the card's I/O registers, just like the real card. This
    works on an **unmodified** card.
-2. **A ProDOS hard disk.** Two 32 MB volumes stored as image files on a
-   microSD card, bootable from the Apple. This needs the
+2. **A SmartPort / ProDOS hard disk.** Up to eight 32 MB volumes stored as
+   image files on a microSD card, bootable from the Apple. This needs the
    [two hardware mods](hardware-mods.md).
 
 VGA output is **off** in this firmware. To get VGA back, flash
@@ -60,7 +60,16 @@ warning above.
 
 Prepare a microSD card as described in
 [hardware-mods.md](hardware-mods.md#preparing-the-card), insert it, and power
-on. ProDOS sees two drives in the card's slot (`S7,D1` and `S7,D2`).
+on. The card is a SmartPort controller with up to **8 drives**:
+
+* **Drives 1 and 2** appear in the card's slot (`S7,D1` and `S7,D2`) under
+  any version of ProDOS. Drive 1 is the boot drive.
+* **Drives 3 and up** need software that understands SmartPort. ProDOS 8
+  version 2.x typically adds drives 3 and 4 by giving them the drive numbers
+  of an unused slot. ProDOS 1.x and DOS-era software only see drives 1 and 2.
+  GS/OS and SmartPort-aware utilities can see all of them.
+* The card reports as many drives as the highest one with an image in it
+  (at least 2). ProDOS counts them at boot, so reboot after adding a drive.
 
 * If no card was present at power-on, a card inserted later is picked up
   within about 2 seconds. Press Ctrl-Reset or reboot so ProDOS rescans.
@@ -84,22 +93,28 @@ to change disks. From the BASIC prompt (Applesoft or ProDOS BASIC), type
 
 ```
 BRIEL CARD DISK MANAGER         SLOT 7
-D1: HDD1.PO                      140K
-D2: -
+1: HDD1.PO                       140K
+2: -
+3: GAMES COLLECTION.HDV          800K
+4: -
+5: -
+6: -
+7: -
+8: -
 ---------------------------------------
  A 1 HDD1.PO                     140K
- B   GAMES COLLECTION.HDV        800K
+ B 3 GAMES COLLECTION.HDV        800K
  C   LOCKED.2MG                  50K
  D   BIG VOLUME.PO               32767K
 ```
 
-* **A-P:** choose an image, then press **1** or **2** for the drive. An
-  image can only be in one drive at a time, so choosing it for the other
+* **A-J:** choose an image, then press **1** to **8** for the drive. An
+  image can only be in one drive at a time, so choosing it for another
   drive moves it.
-* **X:** eject drive 1 or 2.
+* **X:** eject a drive (then press its number).
 * **R:** re-read the SD card. Use this after swapping cards; save your work
   first.
-* **SPACE:** next page, if you have more than 16 images.
+* **SPACE:** next page, if you have more than 10 images.
 * **RETURN / ESC:** leave and boot drive 1. If it's empty, the Apple
   carries on to the next slot (usually your floppy).
 
@@ -110,7 +125,32 @@ current program, like a reboot.
 
 You can use CP/M and the hard disk in the same session. For example, boot
 ProDOS from the hard disk, then boot the Applicard CP/M floppy with `PR#6`.
-CP/M itself only uses floppies.
+
+### CP/M on the hard disk (experimental)
+
+Stock Applicard CP/M only uses floppies, but PCPI's ProDOS hard disk driver
+(`PDOSHD`) can put CP/M drives inside a ProDOS volume. ECNeilson wrote this up
+for the CFFA3000 card:
+[Bootable CP/M System on the CFFA3000](https://planemo.org/2020/06/18/bootable-cp-m-system-on-the-cffa3000-compact-flash-hd-for-the-apple-ii/),
+with a
+[part 2 adding NZ-COM and ZSDOS](https://planemo.org/2020/07/09/add-nz-com-zsdos-and-clock-card-support-to-pcpi-applicard/).
+The same method should work on this card, because it acts as a standard
+ProDOS block device in slot 7. **This hasn't been tried yet.** Please report
+how it goes.
+
+1. Put the card in **slot 7**. The guide's partitioning tool (ProPart)
+   defaults to slot 7, drive 1.
+2. Download the guide's kit (`PCPI_ProDos_CPM_CFFA3000_Kit.zip`) or its
+   prebuilt 32 MB images (`CFFA_Prebuilt_Z_Systems.zip`) from the article in
+   a web browser. The site rejects command-line downloads.
+3. Copy the `.po` image to the SD card's `A2` folder and put it in **drive 1**
+   with the disk manager. This replaces the guide's CFFA3000 steps ("hold M
+   during boot", "SmartPort Assignment menu").
+4. Follow the guide from there: boot ProDOS from the image and run its CP/M
+   boot program (`PCPIBOOT`).
+
+If you build your own image, the guide says to make it **65534 blocks, not
+65535**, or ProPart miscalculates the free space. The card supports both.
 
 ## Technical notes
 
@@ -120,38 +160,66 @@ Slot I/O register map (`n` = slot + 8):
 |---|---|
 | `$C0n0-$C0n7` | PCPI Applicard registers (unchanged from V2) |
 | `$C0n8-$C0nB` | 6551 serial port A → USB CDC (unchanged from V2) |
-| `$C0nC` | HDD: read status (bit 7 busy, else 0 or ProDOS error) / write command |
-| `$C0nD` | HDD: write parameters: drive, block lo, block hi |
+| `$C0nC` | HDD: read status (bit 7 busy, else 0 or error code) / write command |
+| `$C0nD` | HDD: write parameter bytes. Read: pages for the ROM to copy after a command (while parameters are being sent: echo of parameter byte 2) |
 | `$C0nE` | HDD: 512-byte data port (auto-increment) |
-| `$C0nF` | HDD: write to begin a transaction |
+| `$C0nF` | HDD: write to begin a transaction. Read: extra bytes for the ROM to copy (while parameters are being sent: echo of parameter byte 3) |
 
 HDD commands:
 
-| Code | Command | Notes |
+| Code | Command | Parameters |
 |---|---|---|
-| `$00`-`$03` | STATUS / READ / WRITE / FORMAT | Same as the ProDOS block driver calls |
+| `$00`-`$03` | ProDOS STATUS / READ / WRITE / FORMAT | ProDOS unit byte, block lo, block hi. Unit byte bit 0: serve the disk manager as drive 1 from now on. Bit 1: boot read (fails unless block 0 is a boot block) |
+| `$80`-`$85` | SmartPort STATUS / READBLOCK / WRITEBLOCK / FORMAT / CONTROL / INIT | The first 8 bytes of the SmartPort parameter list |
 | `$40` | ARM | Serve the disk manager as drive 1 until DISARM or Apple reset |
 | `$41` | DISARM | |
-| `$42` | LIST | "Block" = index into `A2/`. Returns flags, blocks, name |
-| `$43` | INFO | Same record, for the image in a drive |
-| `$44` | MOUNT | Drive, "block" = index (`$FFFF` = eject). Saves `CONFIG.TXT` |
+| `$42` | LIST | 0, index lo, index hi (into `A2/`). Returns an info record |
+| `$43` | INFO | Drive 0-7. Info record for the image in that drive |
+| `$44` | MOUNT | Drive 0-7, index lo, index hi (`$FFFF` = eject). Saves `CONFIG.TXT` |
 | `$45` | RESCAN | Re-initialise the SD card and remount |
 
-The info record is: flags (bit 0 = in drive 1, bit 1 = in drive 2, bit 7 =
+The ROM sends 512 data bytes before any WRITE. After a successful command it
+copies the number of bytes given by `$C0nD`/`$C0nF` into the caller's
+buffer.
+
+The info record is: the drive the image is in (1-8, or 0), flags (bit 7 =
 read-only), block count (2 bytes), then the zero-terminated file name.
+
+SmartPort details:
+
+* STATUS supports codes 0 (device status: 4 bytes) and 3 (device
+  information block, named `BRIEL HDD n`, type `$02` hard disk). Unit 0
+  returns the device count.
+* CONTROL accepts code 0 (reset) and returns `$21` for other codes. INIT
+  succeeds. Extended (`$40+`) and character-device commands return `$01`.
+* Errors follow the SmartPort codes:
+  * `$04` bad parameter count.
+  * `$11` unit 0 used for a block command.
+  * `$28` no such unit.
+  * `$2F` no image in the drive.
+  * `$2D` block number past the end.
+  * `$2B` read-only image.
+  * `$27` SD card I/O error.
 
 * If a block read or write fails, the firmware resets the SD card, reopens
   the image and retries once before reporting I/O error `$27`.
 
-* The 6502 boot ROM and ProDOS driver are in
-  [`Firmware/src/hdd/rom/hddrom.s`](../Firmware/src/hdd/rom/hddrom.s). The
-  disk manager is in
-  [`hddutil.s`](../Firmware/src/hdd/rom/hddutil.s). `$Cn09` is the disk
-  manager entry: the byte at `$Cn08` is a `BIT abs` opcode that hides the
-  entry's `LDY` from the normal boot path. The
-  second 6551 port of the V2 firmware was dropped to make room for the hard
-  disk registers.
-* The V2 configuration window at `$CnEC-$CnFB` is still there.
+* The 6502 boot ROM and ProDOS/SmartPort driver are in
+  [`Firmware/src/hdd/rom/hddrom.s`](../Firmware/src/hdd/rom/hddrom.s).
+  * It is assembled once per slot, so it can use absolute addresses, and it
+    fills the whole 256-byte page.
+  * The ProDOS entry is at `$CnFF`'s offset and the SmartPort entry is 3
+    bytes later. `$Cn07` = `$00` marks it as SmartPort.
+  * The SmartPort entry saves and restores the zero page bytes it borrows
+    (`$44`/`$45`).
+* The disk manager is in
+  [`hddutil.s`](../Firmware/src/hdd/rom/hddutil.s). `$Cn09` is its entry:
+  the byte at `$Cn08` is a `BIT abs` opcode that hides the entry's `LDY` from
+  the normal boot path.
+* The second 6551 port of the V2 firmware was dropped to make room for the
+  hard disk registers.
+* The V2 configuration window at `$CnEC-$CnFB` is turned off in this build,
+  because the SmartPort ROM needs the whole page.
 
 ## Building from source
 
@@ -179,8 +247,9 @@ Rebuilding it needs cc65: `CC65_HOME=/path/to/cc65 hdd/rom/build-rom.sh`.
   image file standing in for the SD card.
 * It runs the real slot ROM and disk manager in the py65 6502 emulator, with
   a minimal emulation of the monitor ROM and the text screen.
-* It checks booting, the block driver, error handling and recovery, 2MG
-  images, and the disk manager's screen and key handling.
+* It checks booting, the ProDOS block driver, every SmartPort command and
+  error code, error handling and recovery, 2MG images, and the disk
+  manager's screen and key handling.
 * It also checks `CONFIG.TXT` persistence and SD card removal and insertion.
 
 ```sh
