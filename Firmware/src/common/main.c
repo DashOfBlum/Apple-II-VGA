@@ -21,6 +21,7 @@
 
 #ifdef FUNCTION_HDD
 #include "hdd/hdd.h"
+#include "hdd/modeswitch.h"
 #endif
 
 static void __noinline __time_critical_func(core1_loop)() {
@@ -187,6 +188,14 @@ int main() {
     // Adjust system clock for better dividing into other clocks
     set_sys_clock_khz(CONFIG_SYSCLOCK*1000, true);
 
+#ifdef FUNCTION_HDD
+    // Optional mode switch on the VGA connector, read once at power-on
+    briel_mode = briel_read_mode_switch();
+    if(briel_mode == BRIEL_MODE_OFF) {
+        briel_card_off();   // never returns, never touches the bus
+    }
+#endif
+
     abus_init();
 
     multicore_launch_core1(core1_loop);
@@ -229,8 +238,8 @@ int main() {
     apple_memory[0xC7FD] = '7';
 
 #ifdef FUNCTION_HDD
-    // ProDOS block device boot/driver ROM in every $Cn00 page
-    hdd_rom_install();
+    // SmartPort boot/driver ROM in every $Cn00 page (not in Z80-only mode)
+    if(briel_mode == BRIEL_MODE_Z80_HDD) hdd_rom_install();
 #endif
 
     // Finish copying remaining data and code to RAM from flash

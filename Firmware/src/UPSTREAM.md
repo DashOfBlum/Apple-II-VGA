@@ -22,7 +22,9 @@ long file names, fast seek, exFAT and no RTC.
 * `common/main.c`: on Briel, slot ROM space starts as `$FF` (no V2 preload
   image in flash). The HDD ROM is installed when `FUNCTION_HDD` is set, and
   the V2 config window at `$CnEC-$CnFF` is compiled out so the SmartPort ROM
-  can use the whole page.
+  can use the whole page. The optional mode switch (`hdd/modeswitch.c`) is
+  read before `abus_init()`; in the disabled mode the bus interface is never
+  started.
 * `common/config.h`: SD card SPI pin definitions.
 * `z80/businterface.c`: `$C0nC-$C0nF` (formerly the second 6551) are routed
   to the hard disk. An Apple reset leaves the disk manager.

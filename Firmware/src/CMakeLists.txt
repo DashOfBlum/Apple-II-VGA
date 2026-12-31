@@ -141,6 +141,7 @@ endif()
 if(BRIEL_HDD)
 target_sources(v2-analog${BINARY_TAGS} PUBLIC
     hdd/hdd.c
+    hdd/modeswitch.c
     hdd/sdspi.c
     hdd/diskio.c
     hdd/fatfs/ff.c

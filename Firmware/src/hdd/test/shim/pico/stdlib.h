@@ -21,3 +21,4 @@ static inline absolute_time_t host_now(void) { return get_absolute_time() + host
 static inline absolute_time_t make_timeout_time_ms(uint32_t ms) { return host_now() + (uint64_t)ms * 1000; }
 static inline bool time_reached(absolute_time_t t) { return host_now() >= t; }
 static inline uint32_t to_ms_since_boot(absolute_time_t t) { return (uint32_t)(t / 1000); }
+static inline void sleep_us(uint64_t us) { (void)us; }

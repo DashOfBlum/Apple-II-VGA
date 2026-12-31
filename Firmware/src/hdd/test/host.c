@@ -131,3 +131,71 @@ uint8_t host_bus(uint16_t address, int write, uint8_t data) {
 }
 
 uint8_t host_peek(uint16_t address) { return apple_memory[address]; }
+
+// ---- GPIO and the VGA red channel (for modeswitch.c) -----------------------
+//
+// VGA pin 1 joins GP20 (2K), GP21 (1K) and GP22 (510R). The test chooses what
+// pin 1 is wired to and how strong the RP2040's internal pulls are; gpio_get()
+// solves the node voltage and applies the RP2040 input thresholds. A voltage
+// between VIL and VIH counts as an ambiguous read.
+
+#include <math.h>
+#include "hardware/gpio.h"
+
+#define VDD 3.3
+#define VIL 0.8
+#define VIH 2.0
+
+typedef struct { bool out, level, up, down; } pin_t;
+static pin_t pins[30];
+static double pull_ohms = 50000;
+static double switch_ohms = INFINITY;  // pin 1 to ground: INFINITY = open
+static int ambiguous_reads;
+static const double red_r[30] = { [20] = 2000, [21] = 1000, [22] = 510 };
+
+void host_gpio_reset(double pull) {
+    pull_ohms = pull;
+    ambiguous_reads = 0;
+    for(int i = 0; i < 30; i++) pins[i] = (pin_t){ .down = true };  // RP2040 reset default
+}
+void host_set_switch(double ohms) { switch_ohms = (ohms < 0) ? INFINITY : ohms; }
+int host_ambiguous_reads(void) { return ambiguous_reads; }
+int host_pin_state(unsigned pin) {   // bit 0 out, 1 level, 2 up, 3 down
+    return pins[pin].out | (pins[pin].level << 1) | (pins[pin].up << 2) | (pins[pin].down << 3);
+}
+
+void gpio_init(unsigned p) { pins[p].out = false; pins[p].level = false; }
+void gpio_set_dir(unsigned p, int out) { pins[p].out = out; }
+void gpio_put(unsigned p, int v) { pins[p].level = v; }
+void gpio_pull_up(unsigned p) { pins[p].up = true; pins[p].down = false; }
+void gpio_pull_down(unsigned p) { pins[p].up = false; pins[p].down = true; }
+void gpio_disable_pulls(unsigned p) { pins[p].up = pins[p].down = false; }
+
+// Thevenin view of one GPIO's branch into the node: resistance and voltage
+static bool branch(int p, double *r, double *v) {
+    if(pins[p].out) { *r = red_r[p]; *v = pins[p].level ? VDD : 0; return true; }
+    if(pins[p].up)   { *r = red_r[p] + pull_ohms; *v = VDD; return true; }
+    if(pins[p].down) { *r = red_r[p] + pull_ohms; *v = 0;   return true; }
+    return false;
+}
+
+bool gpio_get(unsigned p) {
+    if(pins[p].out) return pins[p].level;
+    if(red_r[p] == 0) return false;                  // not modelled
+
+    double g = 0, i = 0, r, v;
+    for(int q = 20; q <= 22; q++) {
+        if(branch(q, &r, &v)) { g += 1 / r; i += v / r; }
+    }
+    if(isfinite(switch_ohms)) g += 1 / fmax(switch_ohms, 0.01);
+    double vin;
+    if(g == 0) {
+        vin = NAN;                                   // floating
+    } else {
+        double node = i / g;
+        vin = node;
+        if(branch(p, &r, &v)) vin = node + (v - node) * red_r[p] / r;
+    }
+    if(!(vin <= VIL) && !(vin >= VIH)) { ambiguous_reads++; return false; }
+    return vin >= VIH;
+}

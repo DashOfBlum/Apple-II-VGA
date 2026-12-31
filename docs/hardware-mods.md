@@ -8,6 +8,7 @@ the **Z80 Applicard** that way. The **ProDOS hard disk** needs two small mods:
 | Z80 Applicard (CP/M) | nothing, works on a stock card |
 | Hard disk: boot ROM / ProDOS driver | Mod 1: /IOSEL bodge |
 | Hard disk: storage | Mod 2: microSD breakout |
+| Choosing the mode with a switch (optional) | a toggle switch in place of the VGA connector |
 
 Do both mods with the card **out of the computer** and the USB cable
 **unplugged**. Check every joint with a meter before powering up.
@@ -162,3 +163,92 @@ four of them (SPI1):
 
 A blank ProDOS volume can be created with CiderPress II. A good first test is
 a 32 MB ProDOS image with ProDOS 2.4.x and BASIC.SYSTEM on it.
+
+---
+
+## Optional: mode switch on the back of the Apple
+
+A 3-position toggle switch on the Apple's back panel picks what the card
+does. It replaces the VGA connector, which this firmware doesn't use: the
+switch goes on the connector's old pin 1 pad, the VGA red line.
+
+| Position | Mode | What the Apple sees |
+|---|---|---|
+| **1** | Disabled | An empty slot. No Applicard, no boot ROM, no hard disk |
+| **2** | Z80 only | The Applicard and its USB serial port. No boot ROM; the SD card is left alone |
+| **3** | Z80 + hard disk | Everything. This is also the mode with **no switch** fitted |
+
+* The switch is read **once, at power-on**. To change modes, set the switch
+  and then turn the Apple on, or off and on again. Ctrl-Reset doesn't
+  re-read it.
+
+### Parts
+* A **3-position toggle switch**:
+  * **ON-ON-ON** (SP3T): the three positions are modes 1, 2 and 3 in order.
+  * **ON-OFF-ON** (the common kind): the centre (off) position is mode 3,
+    and the two ends are modes 1 and 2. For example: up = disabled,
+    centre = normal, down = Z80 only.
+* One **4.7 kΩ** resistor. Anything from about 2.2 kΩ to 10 kΩ works.
+* Two thin wires, long enough to reach the back panel. Twist them together.
+
+### Removing the VGA connector
+Desolder the DB15 connector: 15 pins plus its two mounting tabs. Desoldering
+braid or a solder sucker works; heat the tabs well, since they're thick.
+That leaves the pads free:
+
+* **Pin 1 pad:** the red line, where R3 (510 Ω), R6 (1 kΩ) and R13 (2 kΩ)
+  meet. On the connector footprint pins 1-5 are the first row; pin 1 is at
+  the end of that row.
+* **Ground:** the pads for pins **5, 6, 7, 8 and 10** are all ground. Use any
+  of them.
+
+Confirm both with a meter before soldering:
+* The pin 1 pad should read about 510 Ω to Pico pin 29, 1 kΩ to pin 27 and
+  2 kΩ to pin 26.
+* The ground pad should beep to a Pico GND pin (e.g. pin 38).
+
+Removing the connector also takes the SD card's signals (which share the
+HSYNC, VSYNC, green and blue lines) off the back panel.
+
+### Wiring
+
+```
+ pin 1 pad (red) ----- switch common
+                          |
+            position 1 ---+--------------------- ground pad
+            position 2 ---+---[ 4.7K ]---------- ground pad
+            position 3 ---+  (not connected)
+```
+
+With an ON-OFF-ON toggle, wire one end terminal straight to ground and the
+other end through the 4.7 kΩ resistor; the centre position is then
+"not connected". Put the resistor at the switch end, and insulate it with
+heat-shrink.
+
+Check the switch with a meter **before** soldering its two wires to the
+card. Between the wire for pin 1 and the ground wire you should read:
+
+| Position | Reading |
+|---|---|
+| 1 | 0 Ω |
+| 2 | 4.7 kΩ |
+| 3 | open |
+
+Once it's on the card, readings in position 3 also go through the card's
+resistors into the unpowered Pico, so they aren't meaningful.
+
+**If you keep the VGA connector**, the same circuit works as a plug-in box:
+a VGA (HD15) male plug with the switch between its pin 1 and pin 5. A VGA
+monitor plugged in reads as position 1.
+
+### Things to know
+* Don't use the original VGA firmware with the switch fitted. There, pin 1
+  is the red video output, and position 1 would short it. The card's 510 Ω
+  resistor limits the current, but it's still a fault condition.
+
+How it works: VGA pin 1 joins three Pico pins through the card's video
+resistors: GP22 (510 Ω), GP21 (1 kΩ) and GP20 (2 kΩ). At power-on the
+firmware tries GP22 with a weak internal pull-up, then with GP21 driving
+high. Open, 4.7 kΩ and a short each give a different pair of readings. In
+the disabled mode it never starts the bus interface, and it holds all three
+bus buffers switched off.

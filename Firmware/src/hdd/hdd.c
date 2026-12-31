@@ -22,6 +22,7 @@
 #include "hdd/hddrom.h"
 #include "hdd/hddutil.h"
 #include "hdd/sdspi.h"
+#include "hdd/modeswitch.h"
 #include "ff.h"
 
 #define HDD_UNITS 8         // SmartPort units 1-8 (ProDOS drives 1/2 = units 1/2)
@@ -146,6 +147,8 @@ void __time_critical_func(hdd_apple_reset)(void) {
 // ---------------------------------------------------------------------------
 
 void __time_critical_func(hdd_businterface)(uint32_t address, uint32_t value) {
+    if(briel_mode != BRIEL_MODE_Z80_HDD) return;    // Z80-only mode
+
     volatile uint8_t *io = apple_memory + (address & 0xFFF0);
     bool write = (value & (1u << (CONFIG_PIN_APPLEBUS_RW - CONFIG_PIN_APPLEBUS_DATA_BASE))) == 0;
     uint8_t data = value & 0xFF;
@@ -384,6 +387,7 @@ static void try_mount(void) {
 }
 
 void hdd_init(void) {
+    if(briel_mode != BRIEL_MODE_Z80_HDD) return;    // leave the SD card alone
     park_unused_vga_pins();
     try_mount();
     retry_deadline = make_timeout_time_ms(2000);
@@ -704,6 +708,7 @@ static uint8_t do_prodos(uint8_t cmd, uint16_t *len) {
 }
 
 void hdd_task(void) {
+    if(briel_mode != BRIEL_MODE_Z80_HDD) return;
     if(!hdd_pending) {
         // Idle housekeeping
         if(dirty && time_reached(sync_deadline)) {

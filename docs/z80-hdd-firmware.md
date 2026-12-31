@@ -10,6 +10,11 @@
    image files on a microSD card, bootable from the Apple. This needs the
    [two hardware mods](hardware-mods.md).
 
+An optional toggle switch, wired where the VGA connector was, selects
+disabled, Z80 only, or Z80 + hard disk at power-on; see
+[hardware-mods.md](hardware-mods.md#optional-mode-switch-on-the-back-of-the-apple).
+Without it, both are on.
+
 VGA output is **off** in this firmware. To get VGA back, flash
 `Firmware/applevgae.uf2` (//e) or `applevgaplus.uf2` (II/II+) again.
 
@@ -220,6 +225,14 @@ SmartPort details:
   hard disk registers.
 * The V2 configuration window at `$CnEC-$CnFB` is turned off in this build,
   because the SmartPort ROM needs the whole page.
+* The mode switch is read in
+  [`hdd/modeswitch.c`](../Firmware/src/hdd/modeswitch.c) before the bus
+  interface starts.
+  * In Z80-only mode the slot ROM pages stay `$FF`, which isn't a boot
+    signature, and the hard disk registers and SD card are ignored.
+  * In disabled mode the Pico never starts the bus state machines. It holds
+    the data buffer's direction pin low and all three buffer enables high,
+    then sleeps.
 
 ## Building from source
 
@@ -250,6 +263,9 @@ Rebuilding it needs cc65: `CC65_HOME=/path/to/cc65 hdd/rom/build-rom.sh`.
 * It checks booting, the ProDOS block driver, every SmartPort command and
   error code, error handling and recovery, 2MG images, and the disk
   manager's screen and key handling.
+* It checks the mode switch against an electrical model of the VGA red
+  channel, at both ends of the RP2040's pull-up range. Any reading between
+  the logic thresholds counts as a failure.
 * It also checks `CONFIG.TXT` persistence and SD card removal and insertion.
 
 ```sh

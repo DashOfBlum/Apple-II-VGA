@@ -61,6 +61,7 @@ the Pico.
 | Thin insulated wire (30 AWG wire-wrap is ideal) | both mods | |
 | microSD card, FAT32 or exFAT | hard disk | |
 | Multimeter | both mods | for checking every joint |
+| 3-position toggle switch, 4.7 kΩ resistor | mode switch (optional) | ON-ON-ON or ON-OFF-ON |
 
 ## Hardware modifications
 
@@ -69,6 +70,7 @@ the Pico.
 | Z80 Applicard (CP/M) | nothing |
 | Hard disk boot ROM / ProDOS driver | **Mod 1**: /IOSEL bodge |
 | Hard disk storage | **Mod 2**: microSD breakout |
+| Mode switch on the back of the Apple (optional) | a toggle switch in place of the VGA connector |
 
 Do both mods with the card **out of the computer** and the USB cable **unplugged**.
 This is a summary. [docs/hardware-mods.md](docs/hardware-mods.md) has the full
@@ -145,6 +147,31 @@ With VGA off, the VGA pins are free. The SD card uses four of them:
   appear on the VGA connector.
 * If you go back to the VGA firmware, remove the SD card first.
 
+### Optional: mode switch
+
+A 3-position toggle switch on the Apple's back panel picks the card's mode at power-on.
+It replaces the VGA connector, which this firmware doesn't use:
+
+| Position | Mode |
+|---|---|
+| 1 | Card disabled: the slot looks empty |
+| 2 | Z80 Applicard only |
+| 3 | Z80 + hard disk (also the mode with no switch fitted) |
+
+Desolder the VGA connector, then wire the switch to two of its old pads with one 4.7 kΩ
+resistor:
+
+```
+ VGA pin 1 pad ---- switch common
+                      position 1 -------------- ground pad (VGA pin 5, 6, 7, 8 or 10)
+                      position 2 ---[ 4.7K ]--- ground pad
+                      position 3 (not connected)
+```
+
+With a common ON-OFF-ON toggle, the centre position is mode 3 and the ends are modes 1
+and 2. Set it before turning the Apple on; it's only read at power-on. Details are in
+[docs/hardware-mods.md](docs/hardware-mods.md#optional-mode-switch-on-the-back-of-the-apple).
+
 ## Flashing and first boot
 
 1. With the card **out of the Apple**, hold **BOOTSEL** on the Pico and plug it into
@@ -180,7 +207,8 @@ With VGA off, the VGA pins are free. The SD card uses four of them:
 
 ## More documentation
 
-* [docs/hardware-mods.md](docs/hardware-mods.md): full mod instructions
+* [docs/hardware-mods.md](docs/hardware-mods.md): full mod instructions and the mode
+  switch
 * [docs/z80-hdd-firmware.md](docs/z80-hdd-firmware.md): user guide, disk manager,
   technical notes, building from source, tests
 * [Firmware/src](Firmware/src): firmware source;

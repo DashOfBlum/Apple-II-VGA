@@ -36,6 +36,8 @@ lib.host_bus.argtypes = [ctypes.c_uint16, ctypes.c_int, ctypes.c_uint8]
 lib.host_bus.restype = ctypes.c_uint8
 lib.host_peek.argtypes = [ctypes.c_uint16]
 lib.host_peek.restype = ctypes.c_uint8
+lib.host_gpio_reset.argtypes = [ctypes.c_double]
+lib.host_set_switch.argtypes = [ctypes.c_double]
 
 fails = 0
 
@@ -511,6 +513,28 @@ def main():
     run_ui(apple, ['E', '1'])
     pc = run_ui(apple, ['\x1b'])
     check('blank boot volume -> next slot', pc == 0xFABA, '%s' % pc)
+
+    # ---- mode switch on the VGA connector ---------------------------------
+    OPEN = -1
+    for pull in (50000, 80000):          # RP2040 pull-up range (datasheet)
+        for name, ohms, want in [('open', OPEN, 3), ('4.7K', 4700, 2), ('2.2K', 2200, 2),
+                                 ('10K', 10000, 2), ('short', 0, 1), ('VGA monitor', 75, 1)]:
+            lib.host_gpio_reset(pull)
+            lib.host_set_switch(ohms)
+            mode = lib.briel_read_mode_switch()
+            check('switch %s (pull %dK) -> mode %d' % (name, pull // 1000, want),
+                  mode == want and lib.host_ambiguous_reads() == 0,
+                  (mode, lib.host_ambiguous_reads()))
+    check('switch pins left floating', all(lib.host_pin_state(p) == 0 for p in (20, 21, 22)),
+          [lib.host_pin_state(p) for p in (20, 21, 22)])
+
+    # Z80-only mode: the hard disk registers and SD card are left alone
+    mode = ctypes.c_int.in_dll(lib, 'briel_mode')
+    mode.value = 2
+    lib.host_bus(IO + 0xF, 1, 0)
+    lib.host_bus(IO + 0xC, 1, 0x01)
+    check('Z80-only mode ignores HDD commands', lib.host_peek(IO + 0xC) & 0x80 == 0)
+    mode.value = 3
 
     print('\n%d failure(s)' % fails)
     return 1 if fails else 0
